@@ -213,6 +213,40 @@ namespace ShaderCompiler::ShaderUtils
             }
 	}
 
+	void applyShaderDefines(std::string& shaderSource, std::span<const std::string> defines)
+	{
+            if (defines.empty())
+            {
+                return;
+            }
+
+            std::string defineBlock;
+            for (const std::string& define : defines)
+            {
+                if (!define.empty())
+                {
+                    defineBlock += "#define ";
+                    defineBlock += define;
+                    defineBlock.push_back('\n');
+                }
+            }
+            if (defineBlock.empty())
+            {
+                return;
+            }
+
+            size_t insertPosition = 0;
+            if (shaderSource.starts_with("#version"))
+            {
+                const size_t versionLineEnd = shaderSource.find('\n');
+                if (versionLineEnd != std::string::npos)
+                {
+                    insertPosition = versionLineEnd + 1;
+                }
+            }
+            shaderSource.insert(insertPosition, defineBlock);
+	}
+
 	void printShaderSource(const char* text)
 	{
 		int line = 1;

@@ -143,6 +143,7 @@ namespace ShaderCompiler::Vulkan
 
     size_t compileShaderFile(const ShaderCompilerDesc &desc, std::vector<unsigned int> &SPIRV, bool debug) {
         if (auto shaderSource = ShaderUtils::readShaderFile(desc.entryFile, desc.includeDirs); !shaderSource.empty()) {
+            ShaderUtils::applyShaderDefines(shaderSource, desc.defines);
             return compileShader(glslangShaderStageFromFileName(desc.entryFile.data()), shaderSource.c_str(), SPIRV, debug);
         }
         return 0;
