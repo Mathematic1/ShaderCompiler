@@ -7,6 +7,10 @@
 #include <vector>
 #include <format>
 #include <optional>
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
 
 namespace ShaderCompiler::ShaderUtils
 {
@@ -20,7 +24,7 @@ namespace ShaderCompiler::ShaderUtils
             /**
              * @brief UTF8 file's mark.
              */
-            constexpr std::array BOM{0xEF, 0xBB, 0xBF};
+            constexpr std::array<unsigned char, 3> BOM{0xEF, 0xBB, 0xBF};
 
             constexpr auto isWhitespace = [](char c) { return c == ' ' || c == '\t'; };
             constexpr auto isNewline    = [](char c) { return c == '\n' || c == '\r'; };
@@ -38,15 +42,41 @@ namespace ShaderCompiler::ShaderUtils
              * @return File content.
              */
             [[nodiscard]]
-            std::string readFile(std::string_view fileName) {
-                std::ifstream file{fileName.data(), std::ios::in};
+            std::string readFile(const std::filesystem::path& path) {
+                std::ifstream file{path, std::ios::in | std::ios::binary};
                 file.exceptions(std::ios::failbit | std::ios::badbit);
                 if (!file) {
-                    throw std::runtime_error(std::format("Can't open file: {}", fileName));
+                    throw std::runtime_error(std::format("Can't open file: {}", path.string()));
                 }
 
                 return {std::istreambuf_iterator<char>(file),
                         std::istreambuf_iterator<char>()};
+            }
+
+            void stripBom(std::string& sourceCode) {
+                if (sourceCode.size() >= BOM.size() &&
+                    std::ranges::equal(
+                        sourceCode.begin(), sourceCode.begin() + std::ssize(BOM),
+                        BOM.begin(), BOM.end(),
+                        [](const char value, const unsigned char mark) {
+                            return static_cast<unsigned char>(value) == mark;
+                        }))
+                {
+                    std::fill_n(sourceCode.begin(), BOM.size(), ' ');
+                }
+            }
+
+            [[nodiscard]]
+            std::filesystem::path normalizePath(const std::filesystem::path& path) {
+                std::error_code error;
+                auto normalized = std::filesystem::weakly_canonical(path, error);
+                if (!error) {
+                    return normalized;
+                }
+
+                error.clear();
+                normalized = std::filesystem::absolute(path, error);
+                return (error ? path : normalized).lexically_normal();
             }
 
             [[nodiscard]]
@@ -128,10 +158,34 @@ namespace ShaderCompiler::ShaderUtils
             }
 
             [[nodiscard]]
+            const VirtualShaderInclude* findVirtualInclude(
+                const std::filesystem::path& includeName,
+                std::span<const VirtualShaderInclude> virtualIncludes)
+            {
+                const std::string normalizedName = includeName.lexically_normal().generic_string();
+                const auto found = std::ranges::find_if(virtualIncludes, [&](const VirtualShaderInclude& include) {
+                    return std::filesystem::path(include.name).lexically_normal().generic_string() == normalizedName;
+                });
+                return found == virtualIncludes.end() ? nullptr : &*found;
+            }
+
+            void addDependency(
+                const std::filesystem::path& path,
+                std::vector<std::string>& dependencies)
+            {
+                const std::string dependency = normalizePath(path).generic_string();
+                if (std::ranges::find(dependencies, dependency) == dependencies.end()) {
+                    dependencies.push_back(dependency);
+                }
+            }
+
+            [[nodiscard]]
             std::string replaceHeaders(
                 std::string_view srcCode,
                 std::span<const std::string> includeDirs,
-                std::vector<std::filesystem::path>& includeStack,
+                std::span<const VirtualShaderInclude> virtualIncludes,
+                std::vector<std::string>& includeStack,
+                std::vector<std::string>& dependencies,
                 const std::filesystem::path& currentFileDir)
             {
                 std::string out{srcCode};
@@ -146,15 +200,29 @@ namespace ShaderCompiler::ShaderUtils
                         continue;
                     }
 
-                    const auto fullPath = findHeaderFile(parsed->name, includeDirs, currentFileDir).lexically_normal();
-
-                    if (std::ranges::find(includeStack, fullPath) != includeStack.end()) {
-                        throw std::runtime_error(std::format("Cyclic include detected: {}", fullPath.string()));
+                    std::string includeKey;
+                    std::string includeSource;
+                    std::filesystem::path includeDirectory = currentFileDir;
+                    if (const VirtualShaderInclude* virtualInclude = findVirtualInclude(parsed->name, virtualIncludes)) {
+                        includeKey = "virtual://" + parsed->name.lexically_normal().generic_string();
+                        includeSource = virtualInclude->source;
+                        stripBom(includeSource);
+                    } else {
+                        const auto fullPath = normalizePath(findHeaderFile(parsed->name, includeDirs, currentFileDir));
+                        includeKey = fullPath.generic_string();
+                        includeSource = readFile(fullPath);
+                        stripBom(includeSource);
+                        includeDirectory = fullPath.parent_path();
+                        addDependency(fullPath, dependencies);
                     }
 
-                    includeStack.push_back(fullPath);
+                    if (std::ranges::find(includeStack, includeKey) != includeStack.end()) {
+                        throw std::runtime_error(std::format("Cyclic include detected: {}", includeKey));
+                    }
+
+                    includeStack.push_back(includeKey);
                     const auto expanded = replaceHeaders(
-                        readFile(fullPath.string()), includeDirs, includeStack, fullPath.parent_path()
+                        includeSource, includeDirs, virtualIncludes, includeStack, dependencies, includeDirectory
                     );
                     includeStack.pop_back();
 
@@ -165,52 +233,71 @@ namespace ShaderCompiler::ShaderUtils
 
                 return out;
             }
-
-            [[nodiscard]]
-            std::string replaceHeaders(
-                std::string_view srcCode,
-                std::span<const std::string> includeDirs,
-                const std::filesystem::path& currentFileDir)
-            {
-                std::vector<std::filesystem::path> includeStack;
-                return replaceHeaders(srcCode, includeDirs, includeStack, currentFileDir);
-            }
         }
+
+    bool ShaderSourceResult::succeeded() const
+    {
+        return std::ranges::none_of(diagnostics, [](const ShaderDiagnostic& diagnostic) {
+            return diagnostic.severity == DiagnosticSeverity::Error;
+        });
+    }
 
 	bool endsWith(const char* s, const char* part)
 	{
-            return std::string_view{s}.ends_with(part);
+        return std::string_view{s}.ends_with(part);
 	}
+
+    ShaderSourceResult loadShaderSource(const ShaderSourceRequest& request)
+    {
+        ShaderSourceResult result;
+        try {
+            std::filesystem::path sourcePath{request.sourcePath};
+            std::string sourceCode;
+            std::string rootKey;
+            if (!request.source.empty()) {
+                sourceCode = request.source;
+                rootKey = request.sourcePath.empty()
+                    ? "memory://shader"
+                    : "memory://" + sourcePath.lexically_normal().generic_string();
+            } else {
+                if (request.sourcePath.empty()) {
+                    throw std::runtime_error("Shader request has neither source nor source path");
+                }
+                sourcePath = normalizePath(sourcePath);
+                sourceCode = readFile(sourcePath);
+                rootKey = sourcePath.generic_string();
+                addDependency(sourcePath, result.dependencies);
+            }
+
+            stripBom(sourceCode);
+            std::vector<std::string> includeStack{rootKey};
+            result.source = replaceHeaders(
+                sourceCode,
+                request.includeDirectories,
+                request.virtualIncludes,
+                includeStack,
+                result.dependencies,
+                sourcePath.parent_path()
+            );
+        } catch (const std::exception& e) {
+            result.diagnostics.push_back({DiagnosticSeverity::Error, e.what()});
+        }
+        return result;
+    }
 
 	std::string readShaderFile(const std::string_view fileName, const std::span<const std::string> includeDirs)
 	{
-            /// 1. Read shader source
-            std::string sourceCode;
-            try {
-                sourceCode = readFile(fileName);
-            } catch (const std::exception& e) {
-                std::printf("Error on read \"%s\" file reading: %s\n", fileName.data(), e.what());
-                return {};
+        const ShaderSourceResult result = loadShaderSource({
+            .sourcePath = fileName,
+            .includeDirectories = includeDirs
+        });
+        if (!result.succeeded()) {
+            for (const ShaderDiagnostic& diagnostic : result.diagnostics) {
+                std::printf("Error on loading shader program: %s\n", diagnostic.message.c_str());
             }
-
-            /// 2. Strip BOM if present
-            if (sourceCode.size() >= BOM.size()) {
-                if (std::ranges::equal(
-                        sourceCode.begin(), sourceCode.begin() + std::ssize(BOM),
-                        BOM.begin(), BOM.end()))
-                {
-                    std::fill_n(sourceCode.begin(), BOM.size(), ' ');
-                }
-            }
-
-            /// 3. Expand all #include directives
-            try {
-                return replaceHeaders(sourceCode, includeDirs,
-                                      std::filesystem::path(fileName).parent_path());
-            } catch (const std::exception& e) {
-                std::printf("Error on loading shader program: %s\n", e.what());
-                return {};
-            }
+            return {};
+        }
+        return result.source;
 	}
 
 	void applyShaderDefines(std::string& shaderSource, std::span<const std::string> defines)

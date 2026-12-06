@@ -1,9 +1,27 @@
 #pragma once
 
+#include <ShaderCompiler/ShaderCompiler.hpp>
+
 #include <glslang/Include/glslang_c_interface.h>
 #include <vulkan/vulkan.h>
-#include <vector>
+
 #include <string>
+#include <string_view>
+#include <vector>
+
+namespace ShaderCompiler
+{
+    class GlslangCompiler final : public IShaderCompiler
+    {
+    public:
+        [[nodiscard]] ShaderCompilerIdentity GetIdentity() const override;
+        [[nodiscard]] bool Supports(const ShaderCompileRequest& request) const override;
+        [[nodiscard]] PreparedShaderSource PrepareSource(const ShaderCompileRequest& request) const override;
+        [[nodiscard]] ShaderCompileResult CompilePrepared(
+            const ShaderCompileRequest& request,
+            const PreparedShaderSource& source) const override;
+    };
+}
 
 namespace ShaderCompiler::Vulkan
 {

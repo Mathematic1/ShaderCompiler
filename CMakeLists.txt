@@ -34,17 +34,24 @@ endif ()
 add_subdirectory(${PROJECT_SOURCE_DIR}/ThirdParty)
 
 find_package(Vulkan REQUIRED)
+
 list(APPEND ThirdParty_Libs
         Vulkan::Vulkan)
+
+set(SPIRV_REFLECT_ROOT ${PROJECT_SOURCE_DIR}/ThirdParty/SPIRV-Reflect)
 
 # add_library(ShaderCompiler STATIC)
 add_library(ShaderCompiler)
 target_sources(ShaderCompiler
-        PRIVATE ${ShaderCompiler_Sources})
+        PRIVATE
+        ${ShaderCompiler_Sources}
+        ${SPIRV_REFLECT_ROOT}/spirv_reflect.c)
 target_include_directories(ShaderCompiler
 		PUBLIC 
 		${ShaderCompiler_Include_Dir}
-		${ThirdParty_IncludeDirs})
+		${ThirdParty_IncludeDirs}
+        PRIVATE
+        ${SPIRV_REFLECT_ROOT})
 
 target_link_libraries(ShaderCompiler
         PRIVATE		

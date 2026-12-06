@@ -2,3 +2,6 @@
 	path = ThirdParty/glslang
 	url = https://github.com/KhronosGroup/glslang.git
 	branch = b3a6aa7
+[submodule "ThirdParty/SPIRV-Reflect"]
+	path = ThirdParty/SPIRV-Reflect
+	url = https://github.com/KhronosGroup/SPIRV-Reflect.git
