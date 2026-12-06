@@ -24,10 +24,10 @@ endmacro()
 if (USE_GLSLANG)
     set(Glslang_Root ${CMAKE_CURRENT_SOURCE_DIR}/glslang)
 
-    set(ENABLE_GLSLANG_BINARIES OFF "Do not build glslang binaries")
+    set(ENABLE_GLSLANG_BINARIES OFF) # Do not build glslang binaries
     #set(ENABLE_SPVREMAPPER OFF "Do not build SPIRV remapper")
     #set(ENABLE_SPIRV OFF "Do not build SPIRV")
-    set(ENABLE_HLSL OFF "Do not build HLSL")
+    set(ENABLE_HLSL OFF) # Do not build HLSL
     set(ENABLE_CTEST OFF)
     set(ENABLE_GLSLANG_JS OFF)
     set(ENABLE_OPT OFF)

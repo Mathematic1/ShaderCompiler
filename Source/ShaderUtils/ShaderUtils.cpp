@@ -44,10 +44,12 @@ namespace ShaderCompiler::ShaderUtils
             [[nodiscard]]
             std::string readFile(const std::filesystem::path& path) {
                 std::ifstream file{path, std::ios::in | std::ios::binary};
-                file.exceptions(std::ios::failbit | std::ios::badbit);
+                // Checked before exceptions() is armed: arming it on a failed stream throws at once with a
+                // message that does not name the file.
                 if (!file) {
                     throw std::runtime_error(std::format("Can't open file: {}", path.string()));
                 }
+                file.exceptions(std::ios::failbit | std::ios::badbit);
 
                 return {std::istreambuf_iterator<char>(file),
                         std::istreambuf_iterator<char>()};
@@ -322,14 +324,36 @@ namespace ShaderCompiler::ShaderUtils
                 return;
             }
 
+            // #version may follow white space (a stripped BOM included) and comment lines; the defines go
+            // right after it, since nothing but comments may precede #version.
             size_t insertPosition = 0;
-            if (shaderSource.starts_with("#version"))
+            for (size_t lineStart = 0; lineStart < shaderSource.size();)
             {
-                const size_t versionLineEnd = shaderSource.find('\n');
-                if (versionLineEnd != std::string::npos)
+                const size_t contentStart = shaderSource.find_first_not_of(" \t\r", lineStart);
+                const size_t lineEnd = shaderSource.find('\n', lineStart);
+                if (contentStart == std::string::npos)
                 {
-                    insertPosition = versionLineEnd + 1;
+                    break;
                 }
+                if (contentStart == lineEnd)
+                {
+                    lineStart = lineEnd + 1;
+                    continue;
+                }
+                if (shaderSource.compare(contentStart, 8, "#version") == 0)
+                {
+                    if (lineEnd == std::string::npos)
+                    {
+                        shaderSource.push_back('\n');
+                    }
+                    insertPosition = lineEnd == std::string::npos ? shaderSource.size() : lineEnd + 1;
+                    break;
+                }
+                if (shaderSource.compare(contentStart, 2, "//") != 0 || lineEnd == std::string::npos)
+                {
+                    break;
+                }
+                lineStart = lineEnd + 1;
             }
             shaderSource.insert(insertPosition, defineBlock);
 	}

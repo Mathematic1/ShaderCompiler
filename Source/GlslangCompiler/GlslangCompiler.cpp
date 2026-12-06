@@ -316,10 +316,13 @@ namespace ShaderCompiler::Vulkan
 
     size_t compileShaderFile(const ShaderCompilerDesc &desc, std::vector<unsigned int> &SPIRV, const bool debug)
     {
+        // entryFile is a string_view: its data() need not be null-terminated.
+        std::string entryFile{desc.entryFile};
+        const ShaderStage stage = ToShaderStage(glslangShaderStageFromFileName(entryFile.c_str()));
         GlslangCompiler compiler;
         ShaderCompileResult result = compiler.Compile({
-            .sourcePath = std::string{desc.entryFile},
-            .stage = ToShaderStage(glslangShaderStageFromFileName(desc.entryFile.data())),
+            .sourcePath = std::move(entryFile),
+            .stage = stage,
             .includeDirectories = desc.includeDirs,
             .defines = desc.defines,
             .debugInfo = debug

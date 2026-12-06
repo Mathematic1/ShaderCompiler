@@ -54,6 +54,10 @@ target_include_directories(ShaderCompiler
         ${SPIRV_REFLECT_ROOT})
 
 target_link_libraries(ShaderCompiler
+        # GlslangCompiler.hpp includes glslang_c_interface.h and vulkan.h
+        PUBLIC
+        glslang
+        Vulkan::Vulkan
         PRIVATE		
         ${ThirdParty_Libs}
 		#glslang::glslang
@@ -63,4 +67,4 @@ target_link_libraries(ShaderCompiler
 		)
 
 target_compile_features(ShaderCompiler
-        PRIVATE cxx_std_20)
+        PUBLIC cxx_std_20)

@@ -73,14 +73,14 @@ namespace ShaderCompiler
     {
         std::string name;
         uint32_t offset = 0;
-        uint32_t size = 0;
+        uint32_t size = 0; // Bytes from offset, like VkPushConstantRange::size
         std::vector<SpirvBlockMember> members;
     };
 
     struct SpirvInterfaceVariable
     {
         std::string name;
-        uint32_t location = 0;
+        uint32_t location = 0; // UINT32_MAX for built-ins
         uint32_t component = 0;
         bool builtIn = false;
         SpirvTypeShape type;

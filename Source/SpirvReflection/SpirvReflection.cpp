@@ -137,37 +137,84 @@ namespace ShaderCompiler
             return result;
         }
 
+        // SPIRV-Reflect's value for a Location or Component decoration that is absent.
+        constexpr uint32_t NoDecoration = UINT32_MAX;
+
+        [[nodiscard]] uint32_t CountLocations(const SpvReflectTypeDescription& type)
+        {
+            uint32_t count = 0;
+            if (type.member_count > 0)
+            {
+                for (uint32_t index = 0; index < type.member_count; ++index)
+                {
+                    count += CountLocations(type.members[index]);
+                }
+            }
+            else
+            {
+                // 64-bit vectors with three or four components take two locations per column.
+                const SpvReflectNumericTraits& numeric = type.traits.numeric;
+                const bool wide = numeric.scalar.width == 64 && numeric.vector.component_count > 2;
+                count = std::max(numeric.matrix.column_count, 1u) * (wide ? 2u : 1u);
+            }
+            for (uint32_t index = 0; index < type.traits.array.dims_count; ++index)
+            {
+                count *= type.traits.array.dims[index];
+            }
+            return count;
+        }
+
+        // Members of an interface block are flattened into "block.member" entries, named and typed from the
+        // block's type description. The member SpvReflectInterfaceVariables carry no names, read undecorated
+        // as location 0, component 0, built-in 0 (Position), and stay empty in arrayed blocks (gl_in[],
+        // per-vertex inputs). A block with a Location of its own hands consecutive locations to its members;
+        // otherwise glslang decorates every member itself.
         void AppendInterfaceVariable(
             const SpvReflectInterfaceVariable& variable,
-            std::string prefix,
+            const SpvReflectTypeDescription* type,
+            std::string name,
+            const uint32_t location,
+            const bool builtIn,
             std::vector<SpirvInterfaceVariable>& output)
         {
-            const std::string variableName = CopyString(variable.name);
-            if (!variableName.empty())
+            if (type && type->member_count > 0)
             {
-                if (!prefix.empty())
+                static constexpr SpvReflectInterfaceVariable unparsedMember{.location = NoDecoration};
+                uint32_t nextLocation = location;
+                for (uint32_t index = 0; index < type->member_count; ++index)
                 {
-                    prefix.push_back('.');
-                }
-                prefix += variableName;
-            }
-
-            if (variable.member_count > 0)
-            {
-                for (uint32_t index = 0; index < variable.member_count; ++index)
-                {
-                    AppendInterfaceVariable(variable.members[index], prefix, output);
+                    const SpvReflectTypeDescription& memberType = type->members[index];
+                    const bool parsed = index < variable.member_count && variable.members[index].type_description;
+                    const SpvReflectInterfaceVariable& member = parsed ? variable.members[index] : unparsedMember;
+                    std::string memberName = CopyString(memberType.struct_member_name);
+                    // Without parsed decorations the reserved gl_ prefix is what marks a built-in.
+                    const bool memberBuiltIn = parsed
+                        ? (member.decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN) != 0
+                        : memberName.starts_with("gl_");
+                    if (!name.empty())
+                    {
+                        memberName = name + "." + memberName;
+                    }
+                    const uint32_t memberLocation = location != NoDecoration ? nextLocation : member.location;
+                    AppendInterfaceVariable(
+                        member, &memberType, std::move(memberName), memberLocation, memberBuiltIn, output);
+                    if (location != NoDecoration)
+                    {
+                        nextLocation += CountLocations(memberType);
+                    }
                 }
                 return;
             }
 
             SpirvInterfaceVariable result;
-            result.name = std::move(prefix);
-            result.location = variable.location;
-            result.component = variable.component;
-            result.builtIn = variable.built_in >= 0 ||
-                (variable.decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN) != 0;
-            result.type = MakeTypeShape(variable.type_description, variable.numeric, variable.array);
+            result.name = std::move(name);
+            result.builtIn = builtIn;
+            result.location = builtIn ? NoDecoration : location;
+            result.component = variable.component == NoDecoration ? 0 : variable.component;
+            if (type)
+            {
+                result.type = MakeTypeShape(type, type->traits.numeric, type->traits.array);
+            }
             output.push_back(std::move(result));
         }
 
@@ -302,10 +349,11 @@ namespace ShaderCompiler
         reflection.pushConstants.reserve(pushConstants.size());
         for (const SpvReflectBlockVariable* block : pushConstants)
         {
+            // SPIRV-Reflect measures a push-constant block's size from offset 0, not from its lowest member.
             reflection.pushConstants.push_back({
                 .name = CopyString(block->name),
                 .offset = block->offset,
-                .size = block->size,
+                .size = block->size > block->offset ? block->size - block->offset : 0,
                 .members = ConvertBlockMembers(*block)
             });
         }
@@ -319,7 +367,13 @@ namespace ShaderCompiler
             }
             for (const SpvReflectInterfaceVariable* variable : variables)
             {
-                AppendInterfaceVariable(*variable, {}, output);
+                AppendInterfaceVariable(
+                    *variable,
+                    variable->type_description,
+                    CopyString(variable->name),
+                    variable->location,
+                    (variable->decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN) != 0,
+                    output);
             }
             std::ranges::sort(output, {}, [](const SpirvInterfaceVariable& variable) {
                 return std::pair{variable.location, variable.component};
