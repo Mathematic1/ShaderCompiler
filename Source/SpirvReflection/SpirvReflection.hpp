@@ -39,14 +39,14 @@ namespace ShaderCompiler
         uint32_t scalarWidth = 0;
         uint32_t vectorSize = 1;
         uint32_t columns = 1;
-        std::vector<uint32_t> arrayDimensions;
+        std::vector<uint32_t> arrayDimensions; // 0 for a runtime array
     };
 
     struct SpirvBlockMember
     {
         std::string name;
         uint32_t offset = 0;
-        uint32_t absoluteOffset = 0;
+        uint32_t absoluteOffset = 0; // 0 inside an array of structs: use offset and the array's stride there
         uint32_t size = 0;
         uint32_t paddedSize = 0;
         uint32_t arrayStride = 0;

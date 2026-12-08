@@ -148,7 +148,9 @@ namespace ShaderCompiler::ShaderUtils
                 const char close = (*p == '<') ? '>' : '"';
                 const auto fileBegin = std::next(p);
                 const auto fileEnd = std::find(fileBegin, lineEnd, close);
-                if (fileEnd == lineEnd) {
+                // An empty name would read as a line without an include: replaceHeaders then finds this very
+                // token again and never gets past it.
+                if (fileEnd == lineEnd || fileEnd == fileBegin) {
                     throw std::runtime_error("Error on parsing include token in line");
                 }
 
@@ -281,6 +283,10 @@ namespace ShaderCompiler::ShaderUtils
                 result.dependencies,
                 sourcePath.parent_path()
             );
+            // PreparedShaderSource::Succeeded() rejects an empty source; without this the failure has no reason.
+            if (result.source.empty()) {
+                throw std::runtime_error(std::format("Shader source is empty: {}", rootKey));
+            }
         } catch (const std::exception& e) {
             result.diagnostics.push_back({DiagnosticSeverity::Error, e.what()});
         }
@@ -324,36 +330,37 @@ namespace ShaderCompiler::ShaderUtils
                 return;
             }
 
-            // #version may follow white space (a stripped BOM included) and comment lines; the defines go
-            // right after it, since nothing but comments may precede #version.
+            // #version may follow white space (a stripped BOM included) and comments of both kinds; the defines
+            // go right after its line, since nothing but comments may precede #version.
             size_t insertPosition = 0;
-            for (size_t lineStart = 0; lineStart < shaderSource.size();)
+            for (size_t position = 0; position < shaderSource.size();)
             {
-                const size_t contentStart = shaderSource.find_first_not_of(" \t\r", lineStart);
-                const size_t lineEnd = shaderSource.find('\n', lineStart);
-                if (contentStart == std::string::npos)
+                position = shaderSource.find_first_not_of(" \t\r\n", position);
+                if (position == std::string::npos)
                 {
                     break;
                 }
-                if (contentStart == lineEnd)
+                if (shaderSource.compare(position, 2, "//") == 0)
                 {
-                    lineStart = lineEnd + 1;
+                    position = shaderSource.find('\n', position);
                     continue;
                 }
-                if (shaderSource.compare(contentStart, 8, "#version") == 0)
+                if (shaderSource.compare(position, 2, "/*") == 0)
                 {
+                    const size_t commentEnd = shaderSource.find("*/", position + 2);
+                    position = commentEnd == std::string::npos ? commentEnd : commentEnd + 2;
+                    continue;
+                }
+                if (shaderSource.compare(position, 8, "#version") == 0)
+                {
+                    const size_t lineEnd = shaderSource.find('\n', position);
                     if (lineEnd == std::string::npos)
                     {
                         shaderSource.push_back('\n');
                     }
                     insertPosition = lineEnd == std::string::npos ? shaderSource.size() : lineEnd + 1;
-                    break;
                 }
-                if (shaderSource.compare(contentStart, 2, "//") != 0 || lineEnd == std::string::npos)
-                {
-                    break;
-                }
-                lineStart = lineEnd + 1;
+                break;
             }
             shaderSource.insert(insertPosition, defineBlock);
 	}

@@ -4,6 +4,7 @@
 
 #include <glslang/Public/resource_limits_c.h>
 
+#include <algorithm>
 #include <format>
 #include <cstdio>
 #include <memory>
@@ -84,6 +85,28 @@ namespace ShaderCompiler
             diagnostics.push_back({severity, std::move(message)});
         }
 
+        // The lines of a glslang log without repetitions: the preprocessing and the parsing pass both report
+        // a directive, so its warning is in the shader's log twice.
+        [[nodiscard]] std::string UniqueLines(const char* log)
+        {
+            const std::string_view text{log ? log : ""};
+            std::vector<std::string_view> lines;
+            std::string result;
+            for (size_t begin = 0; begin < text.size();)
+            {
+                const size_t end = std::min(text.find('\n', begin), text.size());
+                const std::string_view line = text.substr(begin, end - begin);
+                if (!line.empty() && std::ranges::find(lines, line) == lines.end())
+                {
+                    lines.push_back(line);
+                    result += line;
+                    result.push_back('\n');
+                }
+                begin = end + 1;
+            }
+            return result;
+        }
+
         [[nodiscard]] bool CompileSource(
             const ShaderStage stage,
             const std::string& source,
@@ -138,6 +161,12 @@ namespace ShaderCompiler
                 AddLog(diagnostics, DiagnosticSeverity::Error, "GLSL parsing details", glslang_shader_get_info_debug_log(shader.get()));
                 return false;
             }
+            // The warnings of a shader that compiles are in the same log; nothing else would report them.
+            AddLog(
+                diagnostics,
+                DiagnosticSeverity::Warning,
+                "GLSL warnings",
+                UniqueLines(glslang_shader_get_info_log(shader.get())).c_str());
 
             ProgramPtr program{glslang_program_create(), glslang_program_delete};
             if (!program)
@@ -153,6 +182,7 @@ namespace ShaderCompiler
                 AddLog(diagnostics, DiagnosticSeverity::Error, "GLSL linking details", glslang_program_get_info_debug_log(program.get()));
                 return false;
             }
+            AddLog(diagnostics, DiagnosticSeverity::Warning, "GLSL linking warnings", glslang_program_get_info_log(program.get()));
 
             if (debugInfo)
             {

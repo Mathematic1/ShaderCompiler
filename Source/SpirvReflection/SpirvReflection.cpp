@@ -115,9 +115,14 @@ namespace ShaderCompiler
             result.absoluteOffset = member.absolute_offset;
             result.size = member.size;
             result.paddedSize = member.padded_size;
-            result.arrayStride = member.array.stride;
+            // SPIRV-Reflect fills member.array for arrays of a fixed size only; the type also has the stride
+            // and the dimension (0) of a runtime array.
+            const SpvReflectArrayTraits& array = member.type_description
+                ? member.type_description->traits.array
+                : member.array;
+            result.arrayStride = array.stride;
             result.matrixStride = member.numeric.matrix.stride;
-            result.type = MakeTypeShape(member.type_description, member.numeric, member.array);
+            result.type = MakeTypeShape(member.type_description, member.numeric, array);
             result.members.reserve(member.member_count);
             for (uint32_t index = 0; index < member.member_count; ++index)
             {
@@ -139,6 +144,74 @@ namespace ShaderCompiler
 
         // SPIRV-Reflect's value for a Location or Component decoration that is absent.
         constexpr uint32_t NoDecoration = UINT32_MAX;
+
+        // Magic number, version, generator, bound and schema precede the first instruction of a module.
+        constexpr size_t HeaderWordCount = 5;
+
+        // SPIRV-Reflect takes the word counts of the instructions on trust and asserts on a module that ends
+        // inside one or right after its entry points, which is what a cut-off cache file looks like. A module
+        // with an entry point to reflect has at least one whole function.
+        [[nodiscard]] bool IsCompleteModule(const std::span<const uint32_t> spirv)
+        {
+            bool hasFunction = false;
+            for (size_t offset = HeaderWordCount; offset < spirv.size(); offset += spirv[offset] >> 16)
+            {
+                const size_t wordCount = spirv[offset] >> 16;
+                if (wordCount == 0 || wordCount > spirv.size() - offset)
+                {
+                    return false;
+                }
+                hasFunction = hasFunction || (spirv[offset] & 0xFFFFu) == SpvOpFunctionEnd;
+            }
+            return hasFunction;
+        }
+
+        struct MemberDecorations
+        {
+            uint32_t location = NoDecoration;
+            uint32_t component = NoDecoration;
+            bool builtIn = false;
+        };
+
+        // The interface decorations of a struct's members, read from the module itself: SPIRV-Reflect parses
+        // them only when the variable is the struct and not an array of it.
+        [[nodiscard]] std::vector<MemberDecorations> ReadMemberDecorations(
+            const std::span<const uint32_t> spirv,
+            const SpvReflectTypeDescription& type)
+        {
+            std::vector<MemberDecorations> result(type.member_count);
+            const uint32_t structId = type.struct_type_description ? type.struct_type_description->id : type.id;
+            // Decorations precede the first function; IsCompleteModule has checked the word counts.
+            for (size_t offset = HeaderWordCount; offset < spirv.size(); offset += spirv[offset] >> 16)
+            {
+                const std::span<const uint32_t> instruction = spirv.subspan(offset, spirv[offset] >> 16);
+                const uint32_t opcode = instruction[0] & 0xFFFFu;
+                if (opcode == SpvOpFunction)
+                {
+                    break;
+                }
+                if (opcode != SpvOpMemberDecorate || instruction.size() < 4 || instruction[1] != structId ||
+                    instruction[2] >= result.size())
+                {
+                    continue;
+                }
+
+                MemberDecorations& member = result[instruction[2]];
+                if (instruction[3] == SpvDecorationBuiltIn)
+                {
+                    member.builtIn = true;
+                }
+                else if (instruction[3] == SpvDecorationLocation && instruction.size() > 4)
+                {
+                    member.location = instruction[4];
+                }
+                else if (instruction[3] == SpvDecorationComponent && instruction.size() > 4)
+                {
+                    member.component = instruction[4];
+                }
+            }
+            return result;
+        }
 
         [[nodiscard]] uint32_t CountLocations(const SpvReflectTypeDescription& type)
         {
@@ -167,9 +240,11 @@ namespace ShaderCompiler
         // Members of an interface block are flattened into "block.member" entries, named and typed from the
         // block's type description. The member SpvReflectInterfaceVariables carry no names, read undecorated
         // as location 0, component 0, built-in 0 (Position), and stay empty in arrayed blocks (gl_in[],
-        // per-vertex inputs). A block with a Location of its own hands consecutive locations to its members;
-        // otherwise glslang decorates every member itself.
+        // per-vertex inputs), whose members take their decorations from the module instead. A block with a
+        // Location of its own hands consecutive locations to its members; otherwise glslang decorates every
+        // member itself.
         void AppendInterfaceVariable(
+            const std::span<const uint32_t> spirv,
             const SpvReflectInterfaceVariable& variable,
             const SpvReflectTypeDescription* type,
             std::string name,
@@ -179,25 +254,27 @@ namespace ShaderCompiler
         {
             if (type && type->member_count > 0)
             {
-                static constexpr SpvReflectInterfaceVariable unparsedMember{.location = NoDecoration};
+                const std::vector<MemberDecorations> decorations = ReadMemberDecorations(spirv, *type);
                 uint32_t nextLocation = location;
                 for (uint32_t index = 0; index < type->member_count; ++index)
                 {
                     const SpvReflectTypeDescription& memberType = type->members[index];
                     const bool parsed = index < variable.member_count && variable.members[index].type_description;
+                    const SpvReflectInterfaceVariable unparsedMember{
+                        .location = decorations[index].location,
+                        .component = decorations[index].component};
                     const SpvReflectInterfaceVariable& member = parsed ? variable.members[index] : unparsedMember;
                     std::string memberName = CopyString(memberType.struct_member_name);
-                    // Without parsed decorations the reserved gl_ prefix is what marks a built-in.
                     const bool memberBuiltIn = parsed
                         ? (member.decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN) != 0
-                        : memberName.starts_with("gl_");
+                        : decorations[index].builtIn;
                     if (!name.empty())
                     {
                         memberName = name + "." + memberName;
                     }
                     const uint32_t memberLocation = location != NoDecoration ? nextLocation : member.location;
                     AppendInterfaceVariable(
-                        member, &memberType, std::move(memberName), memberLocation, memberBuiltIn, output);
+                        spirv, member, &memberType, std::move(memberName), memberLocation, memberBuiltIn, output);
                     if (location != NoDecoration)
                     {
                         nextLocation += CountLocations(memberType);
@@ -267,6 +344,11 @@ namespace ShaderCompiler
         if (spirv.empty())
         {
             diagnostics.push_back({DiagnosticSeverity::Error, "Cannot reflect empty SPIR-V"});
+            return false;
+        }
+        if (!IsCompleteModule(spirv))
+        {
+            diagnostics.push_back({DiagnosticSeverity::Error, "Cannot reflect truncated or malformed SPIR-V"});
             return false;
         }
 
@@ -368,6 +450,7 @@ namespace ShaderCompiler
             for (const SpvReflectInterfaceVariable* variable : variables)
             {
                 AppendInterfaceVariable(
+                    spirv,
                     *variable,
                     variable->type_description,
                     CopyString(variable->name),

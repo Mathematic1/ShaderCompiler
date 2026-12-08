@@ -1,21 +1,14 @@
 set(ThirdParty_Libs)
 set(ThirdParty_IncludeDirs)
 
-set(MessageQuiet OFF)
-function(message)
-    if (NOT MessageQuiet)
-        _message(${ARGN})
-    endif ()
-endfunction()
-
-macro(quiet Status)
-    set(MessageQuiet ${Status})
-endmacro()
-
+# Quiet through the log level, not through an override of message(): a function is global, so the override also
+# wrapped every message() of a project that adds this one (its lists lost their separators, and a parent with an
+# override of its own recursed without end) and swallowed the FATAL_ERRORs of the subdirectory it silenced.
 macro(quiet_add_subdirectory Subdir)
-    quiet(ON)
+    set(MessageLogLevel "${CMAKE_MESSAGE_LOG_LEVEL}")
+    set(CMAKE_MESSAGE_LOG_LEVEL ERROR)
     add_subdirectory(${Subdir})
-    quiet(OFF)
+    set(CMAKE_MESSAGE_LOG_LEVEL "${MessageLogLevel}")
 endmacro()
 
 ###############
